@@ -15,6 +15,18 @@ class JsonObjectWriter:
         self._fichier = self.chemin.open("w", encoding="utf-8")
         self._fichier.write("{")
         return self
+    def write_item(self, cle, valeur):
+        separateur = "\n" if self._premier else ",\n"
+        cle_json = json.dumps(str(cle), ensure_ascii=False)
+        valeur_json = json.dumps(valeur, ensure_ascii=False, indent=self.indent)
+        valeur_json = valeur_json.replace("\n", "\n" + " " * self.indent)
+        self._fichier.write(f"{separateur}{' ' * self.indent}{cle_json}: {valeur_json}")
+        self._premier = False
+
+    def write(self, dico):
+        """Écrit toutes les paires clé/valeur d'un dict (ex. un dict de dicts)."""
+        for cle, valeur in dico.items():
+            self.write_item(cle, valeur)
 
     def write(self, cle, valeur):
         separateur = "\n" if self._premier else ",\n"

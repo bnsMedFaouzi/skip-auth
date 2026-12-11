@@ -2,71 +2,65 @@ import json
 from pathlib import Path
 
 
-class JsonObjectWriter:
-    """Stream a JSON object to a new file, without keeping it in memory.
+class JsonReportWriter:
+    """Stream a {"data": [...], "extract": {...}} file without keeping it in memory.
 
-    Pairs can also be added at the top (e.g. metadata) at any time: space is
-    reserved after "{" and filled on exit, so no data is ever copied.
+    Write all the data items first, then the extract pairs.
     """
 
-    def __init__(self, path, reserved_bytes=4096, indent=2):
+    def __init__(self, path, indent=2):
         self.path = Path(path)
-        self.reserved_bytes = reserved_bytes  # room for the "start" pairs
         self.indent = indent
-        self._head = {}   # "start" pairs, written on exit
-        self._count = 0   # "end" pairs written so far
+        self._section = None  # "data", then "extract"
+        self._count = 0       # items written in the current section
 
     def __enter__(self):
         self._file = self.path.open("w", encoding="utf-8")
-        self._file.write("{" + " " * self.reserved_bytes)  # spaces are valid JSON
+        self._open_section("data", "[")
         return self
 
-    def write(self, data, position="end"):
-        """Add the pairs of `data`: at the "end" (written now) or the "start" (written on exit)."""
-        if position == "start":
-            self._head.update(data)
-        elif position == "end":
-            for pair in self._pairs(data):
-                self._file.write(("\n" if self._count == 0 else ",\n") + pair)
-                self._count += 1
-        else:
-            raise ValueError('position must be "start" or "end"')
+    def write_data(self, item):
+        """Add one item to the "data" list."""
+        if self._section != "data":
+            raise RuntimeError("data must be written before extract")
+        self._write_entry(self._dump(item, level=2))
 
-    def write_items(self, dicts, position="end"):
-        """Write each dict of an iterable (list, generator...)."""
-        for data in dicts:
-            self.write(data, position)
+    def write_extract(self, pairs):
+        """Add the key/value pairs of a dict to the "extract" object."""
+        if self._section == "data":
+            self._close_section("]")
+            self._open_section("extract", "{")
+        for key, value in pairs.items():
+            key = json.dumps(str(key), ensure_ascii=False)
+            self._write_entry(f"{key}: {self._dump(value, level=2)}")
 
     def __exit__(self, exc_type, exc, tb):
-        """Close the object and fill the reserved space. On error, delete the file."""
-        ok = False
+        """Close the open sections. On error, delete the file."""
         try:
             if exc_type is None:
-                self._file.write("\n}\n" if self._count else "}\n")
-                self._file.close()
-                self._write_head()
-                ok = True
+                if self._section == "data":
+                    self.write_extract({})  # always write "extract", even empty
+                self._close_section("}")
+                self._file.write("\n}\n")
         finally:
             self._file.close()
-            if not ok:
+            if exc_type is not None:
                 self.path.unlink(missing_ok=True)
 
-    def _pairs(self, data):
-        """Yield each pair of `data` as indented JSON text."""
-        pad = " " * self.indent
-        for key, value in data.items():
-            key = json.dumps(str(key), ensure_ascii=False)
-            value = json.dumps(value, ensure_ascii=False, indent=self.indent)
-            yield f"{pad}{key}: " + value.replace("\n", "\n" + pad)
+    def _open_section(self, name, bracket):
+        prefix = "{" if name == "data" else ","
+        self._file.write(f'{prefix}\n{" " * self.indent}"{name}": {bracket}')
+        self._section, self._count = name, 0
 
-    def _write_head(self):
-        """Write the "start" pairs over the reserved spaces."""
-        if not self._head:
-            return
-        text = "\n" + ",\n".join(self._pairs(self._head)) + ("," if self._count else "")
-        data = text.encode("utf-8")
-        if len(data) > self.reserved_bytes:
-            raise ValueError(f"start pairs need {len(data)} bytes, only {self.reserved_bytes} reserved")
-        with self.path.open("r+b") as f:
-            f.seek(1)  # right after "{"
-            f.write(data)
+    def _close_section(self, bracket):
+        self._file.write(f"\n{' ' * self.indent}{bracket}" if self._count else bracket)
+
+    def _write_entry(self, text):
+        separator = "\n" if self._count == 0 else ",\n"
+        self._file.write(f"{separator}{' ' * self.indent * 2}{text}")
+        self._count += 1
+
+    def _dump(self, value, level):
+        """JSON text of `value`, indented to sit at the given nesting level."""
+        text = json.dumps(value, ensure_ascii=False, indent=self.indent)
+        return text.replace("\n", "\n" + " " * self.indent * level)
